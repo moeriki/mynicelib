@@ -1,0 +1,7 @@
+# Decompilation artifacts (large; regenerate with jadx — see docs/README.md)
+work/
+*.xapk
+*.apk
+
+# Local env
+.env.local
