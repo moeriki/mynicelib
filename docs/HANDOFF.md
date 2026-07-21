@@ -13,6 +13,36 @@ committed docs — read those first.
 
 ---
 
+## Session 2026-07-21 (latest) — CHANGE command byte-captured ✅ (chunk 3)
+
+**The chunk 2 CHANGE bug is SOLVED.** Byte-captured a live gate move from the app (same
+frida rig as chunk 1) — full write-up in `docs/capture-findings.md` §7 and the rewritten
+`docs/protocol/03`. Root cause: our request was wrong in three ways.
+
+- The move element is **`<T4Action>` (base64 command code), NOT `<DoorAction>`**. The app
+  tile sends `MDAx` = base64(`"001"`) = **step-by-step**. For this SLIDING gate, open vs
+  close is the device's own state machine — both taps send identical `001`.
+- **`<Sign>` goes LAST** (after `</Devices>`), and its signature covers the `<Devices>`
+  body. Verified byte-exactly (golden vector in findings §7). This settles the old
+  hypothesis #3.
+- **No PIN** in the body (hypothesis #2 was wrong). And the `NHK_BIDI` cloud label does
+  **not** mean the Core `RUN_COMMAND`/`<Position>` path (hypothesis #1 wrong) — it's the
+  IT4WIFI `<T4Action>` path.
+- **Full T4Action code table extracted** (`AutomationAction.Type`): step=001, stop=002,
+  open=003, close=004, partial 1/2/3=005/006/007, open-and-block=00d, close-and-block=00e,
+  block=00f, release=010, release-and-open=019, release-and-close=01a, … (table in
+  `protocol/03`). **Every command is the same CHANGE envelope, only the base64 `T4Action`
+  text differs** — so "open and block", "release", etc. are trivial once the envelope is
+  right. Which codes a gate accepts is gated by a hardware bitmask
+  (`SupportedAutomationActionsKt`).
+
+**Next (new session):** fix `messages.build_change_request()` to emit `<T4Action>` with
+`<Sign>` last, add a golden CHANGE unit test from findings §7, expose a command enum
+(step/open/close/stop/partial/block/release/…) on the client for app parity, then
+re-validate live: `python -m mynicelib open` should move the gate. Everything below this
+section predates the capture (kept for history) — the "CHANGE is BROKEN" framing there is
+now resolved.
+
 ## Session 2026-07-21 (later) — lib built, STATUS validated LIVE, CHANGE is BROKEN
 
 **Read this before touching chunk 2.** The library code now exists and is committed

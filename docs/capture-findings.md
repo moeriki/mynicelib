@@ -21,6 +21,9 @@ with the MyNice app `com.niceforyou.welcome` 1.3.1. The reverse-engineered docs 
 - ✅ **The per-user `pairingPassword` was extracted** (in `.env.local`).
 - ✅ Bonus: the **setup code**, and the cloud relay's own controller credential, both
   leak from `GET api/v1/accessory`.
+- ✅ **(chunk 3) The `CHANGE` gate-move command is byte-captured & verified** — it's
+  `<T4Action>` (base64 code), `<Sign>` LAST, no PIN. Fixes the chunk 2 CHANGE bug and
+  the wrong `<DoorAction>` guess. Full command-code table + golden vector in §7.
 
 ---
 
@@ -144,10 +147,52 @@ generic serializer. The `formatMessage` logic (unescape → expand self-closing 
   authorization** — it opens an authenticated TLS session to the external gateway for a
   physical gate. It would additionally prove the credential is reusable off-device and
   that the relay routes by `target`. Run it (or a `STATUS`-only read) once you're happy
-  to hit the live gate.
-- **A captured `CHANGE` (open/close)** — not captured, because it physically moves the
-  gate. The `<DoorAction>` XML in `protocol/03` is unvalidated bytes; validate it (and
-  the alpha attribute order) the first time the lib issues a real command.
+  to hit the live gate. *(Chunk 2 later confirmed this works off-device: STATUS
+  round-trips live via the relay from the host.)*
+- ~~**A captured `CHANGE` (open/close)**~~ — **DONE, see §7 below.** The command was
+  captured live and the `<DoorAction>` guess in `protocol/03` was **wrong** — the real
+  element is `<T4Action>`.
+
+## 7. The `CHANGE` (gate move) command — VERIFIED byte-exactly (chunk 3)
+
+Captured 2026-07-21 by tapping the gate tile in `com.niceforyou.welcome` 1.3.1, same
+frida rig as chunk 1 (`Pixel_3a_API_33_arm64-v8a`, `formatMessage` hook). This settles
+the one bug left from chunk 2 (CHANGE didn't move the gate). Three things were wrong in
+our earlier `build_change_request()`; all are now fixed in the docs:
+
+1. **The command element is `<T4Action>`, not `<DoorAction>`.** And its text is
+   **base64**, not a plain word: `MDAx` = base64(`"001"`) = step-by-step. Full code
+   table in `protocol/03`. (The app tile always sends `001` — for a step-by-step gate
+   the device decides open-vs-close itself; both of our taps sent identical `001`.)
+2. **`<Sign>` is the LAST child** (after `</Devices>`), not first. The signature covers
+   the whole prefix *including the `<Devices>` body* up to `<Sign>`.
+3. **No PIN** is sent (the automation's `pinCode=0000` does not appear in the body).
+
+Also resolved: the cloud metadata's `protocol=NHK_BIDI` is **not** the Core
+`RUN_COMMAND`/`<Position>` path — the real wire command is the IT4WIFI `<T4Action>` one.
+
+### Golden CHANGE vector (reproduce in a unit test before touching the lib)
+
+```
+sessionPassword (hex) = 0f0e0d0c0b0a09080706050403020100f0e0d0c0b0a090807060504030201000
+   (note: a per-session key — differs from §5's STATUS key; each CONNECT derives its own)
+
+raw xml before formatMessage (\n newlines, empty <Sign> placeholder LAST):
+<Request gw="" id="1537" protocolType="NHK" protocolVersion="1.0" source="ios_app_XXXXXXX" target="AA:BB:CC:DD:EE:FF" type="CHANGE">\n   <Devices>\n      <Device id="1">\n         <Services>\n            <T4Action>MDAx</T4Action>\n         </Services>\n      </Device>\n   </Devices>\n   <Sign></Sign>\n</Request>
+
+framed wire bytes (STX … ETX, CRLF, <Sign> filled):
+\x02<Request gw="" id="1537" protocolType="NHK" protocolVersion="1.0" source="ios_app_XXXXXXX" target="AA:BB:CC:DD:EE:FF" type="CHANGE">\r\n   <Devices>\r\n      <Device id="1">\r\n         <Services>\r\n            <T4Action>MDAx</T4Action>\r\n         </Services>\r\n      </Device>\r\n   </Devices>\r\n   <Sign>MrlzL7g0fj58oO7K02y1Ddgh2P44v98TpTcgWUiatFQ=</Sign>\r\n</Request>\x03
+
+signed prefix = bytes from start up to (excluding) "<Sign>":
+'<Request … type="CHANGE">\r\n   <Devices>\r\n      <Device id="1">\r\n         <Services>\r\n            <T4Action>MDAx</T4Action>\r\n         </Services>\r\n      </Device>\r\n   </Devices>\r\n   '
+
+Sign = base64_nowrap( SHA256( SHA256(prefix_utf8) ‖ sessionPassword ) )
+     = MrlzL7g0fj58oO7K02y1Ddgh2P44v98TpTcgWUiatFQ=   ✅ matches
+```
+
+Reproduced independently in Python — matches. The `formatMessage` mechanism is identical
+to STATUS; only `<Sign>`'s position (last, after the body) changes for body-bearing
+requests.
 
 ## Repro notes
 

@@ -23,8 +23,12 @@ being numerically higher than 1.3.1 is also irrelevant — they're separate line
 - **Live gate control is a local (or cloud-relayed) TLS socket protocol called
   "NHK"** — XML framed by STX/ETX, per-message signed with a session key. The cloud
   REST API does *not* move the gate. See `protocol/`.
-- Gate command (IT4WIFI): a `CHANGE` request with `<DoorAction>open|close|stop`.
-  State: `<DoorStatus>` (`open/opening/closing/closed/stopped`).
+- Gate command (IT4WIFI, **byte-captured**): a `CHANGE` request with a
+  `<T4Action>` element whose text is the **base64** of a command code (`001`=step,
+  `003`=open, `004`=close, `002`=stop, … full table in `protocol/03`); the app tile
+  sends step-by-step (`001`). `<Sign>` is the **last** child. State is read with
+  `<DoorStatus>` (`open/opening/closing/closed/stopped`). (An earlier `<DoorAction>`
+  guess was wrong — that element belongs to a different WiFi module family.)
 - **The blocker (`perm=wait`) is solvable two ways** — a local NHK `USER_EDIT`
   (what the old app did, no cloud) or the cloud `PUT api/v1/accessoryuser`. See
   `cloud/03-user-approval.md`. **Start with the local path.**
@@ -53,7 +57,8 @@ jadx -d work/jadx-old --no-res MyNice+Welcome_2.2.0_APKPure.apk            # old
 
 Key source packages:
 - `com.niceforyou.nhk` — base NHK SDK (pairing, session, signing, socket).
-- `com.niceforyou.nhk_wifi_accessory` — IT4WIFI gate (`CHANGE`/`DoorAction`).
+- `com.niceforyou.nhk_wifi_accessory` — IT4WIFI gate (`CHANGE`/`T4Action`; command
+  codes in `AutomationAction.Type`, support bitmask in `SupportedAutomationActionsKt`).
 - `com.niceforyou.nhk_core` — BiDiWiFi/Core (`RUN_COMMAND`/`Position`).
 - `com.nice.sdk.web.api` — cloud REST SDK (Retrofit).
 - Old app: `com.nice.hki` — full local NHK incl. `PAIRINGS`/`USER_EDIT` user mgmt.

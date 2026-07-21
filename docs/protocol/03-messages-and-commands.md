@@ -18,6 +18,11 @@ unsolicited pushes. All share the base attributes below.
 
 Requests that require a session also carry a **`<Sign>…</Sign>`** child (empty
 placeholder at build time, filled by `formatMessage` — see `02-crypto-and-auth.md`).
+**`<Sign>` is always the LAST child of `<Request>`**, and the signature covers every
+byte before the literal `<Sign>` tag. For body-less requests (STATUS) that means it sits
+right after the opening tag; for body-bearing requests (CHANGE) it follows the body
+(`</Devices>`) and the signature therefore covers the body. Verified byte-exactly for
+both — see `../capture-findings.md` §5 (STATUS) and §7 (CHANGE).
 
 ## Two device families
 
@@ -26,42 +31,118 @@ framing, TLS, pairing and signing are **identical** across them; only the comman
 payload differs:
 
 1. **IT4WIFI gate/garage module** → package `com.niceforyou.nhk_wifi_accessory`.
-   Movement is a **`CHANGE`** request carrying a `<DoorAction>`. This is the classic
-   gate opener. **Most likely what this project targets.**
+   Movement is a **`CHANGE`** request carrying a **`<T4Action>`** element whose text
+   is the **base64** of a 3-char command code (see table). This is what our gate uses
+   (**byte-captured live** — see `../capture-findings.md` §7). The `<DoorAction>`
+   variant below is a *different* WiFi module family and is **not** what this project
+   targets.
 2. **BiDiWiFi / Core "T4" bidirectional automations** → package
    `com.niceforyou.nhk_core` (`CoreProtocol`). Movement is a **`RUN_COMMAND`**
    request carrying a `<Position>` (0–100) or an action type. Used for
-   position/dimmer-style bidirectional automations.
+   position/dimmer-style bidirectional automations. **Not** used by our gate — the
+   `NHK_BIDI` label in the cloud metadata was misleading; the actual wire command is
+   the IT4WIFI `<T4Action>` path.
 
-Both are documented below.
+All are documented below.
 
 ---
 
-## IT4WIFI gate command — `CHANGE` with `<DoorAction>`
+## IT4WIFI gate command — `CHANGE` with `<T4Action>` ✅ BYTE-CAPTURED
 
-Built in `AutomationRepositoryImpl.changeCommand()` →
-`BaseWiFiProtocol.change()`. The actuator/door id on an IT4WIFI is **`1`**.
-Command strings: `open`, `close`, `stop` (`NHKConstants.COMMAND_*`).
+Built in `AutomationRepositoryImpl.changeCommand()` (sets
+`DeviceChange.ServiceCommand.T4Action`). The actuator/door id on an IT4WIFI is **`1`**.
+The command code table lives in `AutomationAction.Type` (`funct` = the base64 sent on
+the wire, `value` = the decoded ASCII hex). **The tile in the app sends step-by-step
+(`001`); for a step-by-step gate the device's own state machine decides open vs close.**
 
-Request (before signing + STX/ETX framing):
+Exact request captured live from `com.niceforyou.welcome` 1.3.1 (before STX/ETX framing,
+`\n` newlines shown; `formatMessage` upgrades to `\r\n` and fills `<Sign>`):
 
 ```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<Request id="258" source="{appUdid}" target="{deviceMac}" gw="{gwId}"
-         protocolType="NHK" protocolVersion="1.0" type="CHANGE">
-   <Sign></Sign>
+<Request gw="" id="1537" protocolType="NHK" protocolVersion="1.0" source="ios_app_XXXXXXX" target="AA:BB:CC:DD:EE:FF" type="CHANGE">
    <Devices>
       <Device id="1">
          <Services>
-            <DoorAction>open</DoorAction>
+            <T4Action>MDAx</T4Action>
          </Services>
       </Device>
    </Devices>
+   <Sign></Sign>
 </Request>
 ```
 
-`close` / `stop` swap the `<DoorAction>` text. Device replies with a `<Response
-type="CHANGE">`; no `<Error>` child = accepted.
+Corrections to earlier guesses (all confirmed by the capture):
+
+- **Element is `<T4Action>`, not `<DoorAction>`.** Its text is **base64**, not a plain
+  word. `MDAx` = base64(`"001"`) = step-by-step.
+- **`<Sign>` is the LAST child of `<Request>`** (after `</Devices>`), on its own
+  3-space-indented line. It is **not** first. (For body-less STATUS there is no body,
+  so `<Sign>` simply sits right after the opening tag — the rule "`<Sign>` is always
+  last, signature covers everything before it" holds for both.)
+- The signature covers the whole prefix **including the `<Devices>` body** up to the
+  literal `<Sign>` (including the trailing `\r\n   ` indent). Same
+  `SHA256(SHA256(prefix) ‖ sessionPassword)` algorithm as STATUS — golden vector in
+  `../capture-findings.md` §7, reproduced byte-exactly.
+- **No PIN is sent.** The automation's `pinCode` (cloud metadata) does not appear in the
+  request body.
+- Envelope attributes are the same alphabetical order / `gw=""` / colon-keeping `target`
+  as every other request (chunk 1, `02-crypto-and-auth.md`).
+
+Device replies with an empty `<Response type="CHANGE"></Response>`; no `<Error>` child
+= accepted.
+
+### T4Action command codes (`AutomationAction.Type`, IT4WIFI)
+
+`T4Action` text = `base64(value)`, where `value` is the ASCII string in the table.
+Which codes a given gate accepts is gated by a hardware bitmask
+(`SupportedAutomationActionsKt.getWifiAccessorySupportedCommands(hexBitMask)`: a code is
+supported iff `(1 << hexToDec(value)) & bitmask != 0`). Our SLIDING gate's tile uses
+`001`; the rest are available where the hardware advertises them.
+
+| Command | `value` | `T4Action` (base64) |
+|---|---|---|
+| Step-by-step (SBS) — **the app tile** | `001` | `MDAx` |
+| Stop (as remote) | `002` | `MDAy` |
+| Open (as remote) | `003` | `MDAz` |
+| Close (as remote) | `004` | `MDA0` |
+| Partial opening 1 / 2 / 3 | `005` / `006` / `007` | `MDA1` / `MDA2` / `MDA3` |
+| Apartment step-by-step | `00b` | `MDBi` |
+| Step-by-step HP | `00c` | `MDBj` |
+| Open and block | `00d` | `MDBk` |
+| Close and block | `00e` | `MDBl` |
+| Block | `00f` | `MDBm` |
+| Release | `010` | `MDEw` |
+| Light timer on / toggle | `011` / `012` | `MDEx` / `MDEy` |
+| Step-by-step door master | `013` | `MDEz` |
+| Open / close door master | `014` / `015` | `MDE0` / `MDE1` |
+| Step-by-step door slave | `016` | `MDE2` |
+| Open / close door slave | `017` / `018` | `MDE3` / `MDE4` |
+| Release and open | `019` | `MDE5` |
+| Release and close | `01a` | `MDFh` |
+| Enable / disable BlueBus inputs | `01b` / `01c` | `MDFi` / `MDFj` |
+
+Every one of these is the **same CHANGE envelope** — only the `<T4Action>` text differs.
+So "open and block", "release", etc. are structurally identical to open/close; a lib
+just needs a name→base64 map.
+
+---
+
+## IT4WIFI gate command — `CHANGE` with `<DoorAction>` (other WiFi family, NOT our gate)
+
+A *different* WiFi accessory family uses a plain `<DoorAction>open|close|stop` instead of
+`<T4Action>`. `DeviceChange.ServiceCommand` carries both fields; the app fills exactly
+one depending on the accessory type (`AutomationAction.Type.isT4ActionType` vs
+`isDoorActionType`). Our IT4WIFI gate uses `<T4Action>` (captured); this `<DoorAction>`
+shape is documented only for completeness and is **unverified against our device**.
+
+```xml
+<Request … type="CHANGE">
+   <Devices><Device id="1"><Services>
+      <DoorAction>open</DoorAction>
+   </Services></Device></Devices>
+   <Sign></Sign>
+</Request>
+```
 
 ## IT4WIFI status — `STATUS` / `INFO`
 

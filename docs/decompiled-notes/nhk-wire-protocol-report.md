@@ -34,8 +34,11 @@ Key file references (under `work/jadx-out/sources/`):
   `%08X of ( ~CRC32( utf8(setupCode) || invert(hexToBytes(cc)) || utf8("Nice4U") ) )`.
 - Message id: no session → `GLOBAL_COUNTER++` (from 1); with session →
   `(sessionId & 0xFF) | (GLOBAL_COUNTER++ << 8)`.
-- Gate command element: `<DoorAction>open|close|stop</DoorAction>` inside
-  `<Device id="1"><Services>` of a `type="CHANGE"` `<Request>`.
+- Gate command element: **CORRECTION (byte-captured, chunk 3)** — our IT4WIFI gate uses
+  `<T4Action>{base64 code}</T4Action>` (e.g. `MDAx`=base64"001"=step-by-step), NOT
+  `<DoorAction>`, inside `<Device id="1"><Services>` of a `type="CHANGE"` `<Request>`,
+  with `<Sign>` as the **last** child. `<DoorAction>open|close|stop` is a different WiFi
+  module family. See `../protocol/03` + `../capture-findings.md` §7.
 - Gate state element: `<DoorStatus>open|opening|closing|closed|stopped</DoorStatus>`
   inside `<Device><Properties>` of a STATUS `<Response>` or CHANGE `<Event>`.
 
