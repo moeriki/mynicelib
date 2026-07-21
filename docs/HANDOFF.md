@@ -1,15 +1,79 @@
 # Handoff — mynicelib (Nice IT4WIFI / NHK for Home Assistant)
 
 Written 2026-07-21. **Chunk 1 (capture & validate) is DONE** — see
-`docs/capture-findings.md`. Only **chunk 2 (build the Python library)** remains, to be
-picked up in a fresh context. This doc orients a fresh agent; it does **not** repeat
-what's already in the committed docs — read those first.
+`docs/capture-findings.md`. **Chunk 2 (the Python library) is mostly built and partly
+validated live** — see the "Session 2026-07-21 (later)" status below before anything
+else. This doc orients a fresh agent; it does **not** repeat what's already in the
+committed docs — read those first.
 
-> **Chunk 2 starts here:** read `docs/capture-findings.md` first — it has the verified
-> `<Sign>` vector, the serialization corrections (the docs guessed wrong on several
-> points), the confirmed relay transport, and the extracted credentials. The account
-> password and the NHK `pairingPassword` are in the gitignored `.env.local`
-> (`NHK_*` keys) — never commit them.
+> Read `docs/capture-findings.md` first — it has the verified `<Sign>` vector, the
+> serialization corrections (the docs guessed wrong on several points), the confirmed
+> relay transport, and the extracted credentials. The account password and the NHK
+> `pairingPassword` are in the gitignored `.env.local` (`NHK_*` keys) — never commit them.
+
+---
+
+## Session 2026-07-21 (later) — lib built, STATUS validated LIVE, CHANGE is BROKEN
+
+**Read this before touching chunk 2.** The library code now exists and is committed
+(`mynicelib/{crypto,transport,messages,client,cloud,__main__}.py`, `pyproject.toml`,
+`tests/`). It has **zero runtime deps** — runs on system `python3`. Tests need `pytest`
+(system Python is externally-managed / PEP 668, so use a venv:
+`python3 -m venv .venv && .venv/bin/pip install pytest zeroconf`).
+
+### What is DONE and validated
+- ✅ **24 unit tests pass**, including the golden `<Sign>` STATUS vector from
+  findings §5. `.venv/bin/python -m pytest -q`.
+- ✅ **CONNECT + session derivation works LIVE** against the real gate via the relay
+  (`integration.niceappdomain.com:7890`), from the host — no emulator. Session id=1.
+  This resolves findings §6's "host-side relay round-trip" open item: the
+  `pairingPassword` **is reusable off-device** and the relay **routes by `target`**.
+- ✅ **Signed `STATUS` round-trip works LIVE.** Device returns a real
+  `<DoorStatus>closed</DoorStatus>` plus GPS `50.88996594, 4.69773061`, timestamp,
+  `Obstruct=0`. Signature accepted. `.venv/bin/python -m mynicelib status` → `closed`.
+
+### What is BROKEN — the one remaining bug
+**`open`/`close`/`stop` (CHANGE) do NOT move the gate.** The device *accepts* the
+request — it replies with an empty `<Response type="CHANGE"></Response>`, no `<Error>`
+(which `protocol/03` calls the success shape) — but nothing happens: `DoorStatus` stays
+`closed` and `Interface/Events/LastEvent` is unchanged before and after, with no
+`opening`/`closing` observed over 30s. So our `<DoorAction>` request in
+`messages.build_change_request()` is wrong or incomplete. This was always the
+un-byte-captured part (findings §6, second bullet).
+
+The exact bytes we currently send (for the capture to diff against):
+```
+<Request gw="" id="769" protocolType="NHK" protocolVersion="1.0" source="ios_app_XXXXXXX" target="AA:BB:CC:DD:EE:FF" type="CHANGE">\r\n   <Sign>…</Sign>\r\n   <Devices>\r\n      <Device id="1">\r\n         <Services>\r\n            <DoorAction>open</DoorAction>\r\n         </Services>\r\n      </Device>\r\n   </Devices>\r\n</Request>
+```
+
+### Leading hypotheses for the CHANGE bug (unconfirmed — the capture will settle it)
+1. **Wrong command family.** The automation metadata (findings §2) is
+   `model=SLIGHTR10`, `GATE.SLIDING`, **`protocol=NHK_BIDI`**, `deviceId=1`. `NHK_BIDI`
+   may mean the app moves it via the **Core/BiDi `RUN_COMMAND` + `<Position>`** path
+   (`com.niceforyou.nhk_core`), not the IT4WIFI `<DoorAction>` path. Counter-evidence:
+   the STATUS response speaks the IT4WIFI `<DoorStatus>` dialect, so it's mixed — the
+   capture is the only way to be sure.
+2. **Missing PIN.** The automation reports **`pinCode=0000`**; our CHANGE sends no pin.
+   The command may require it (as an attribute or element somewhere in the body).
+3. **Signature scope for body-bearing requests.** We emit `<Sign>` *first* and sign only
+   the prefix up to `<Sign>` (golden-verified for body-less STATUS). For CHANGE it's
+   unverified whether `<Sign>` should come *after* `<Devices>` and/or cover the body.
+
+### The plan (user is doing step 1)
+1. **[user] Byte-capture a real open + close** on the rootable emulator
+   (`Pixel_3a_API_33_arm64-v8a`, frida hook on `NHKParseMessage.formatMessage` — same
+   rig as chunk 1) to get the exact CHANGE request bytes for THIS automation.
+2. Fix `messages.build_change_request()` to match, add a golden CHANGE unit test.
+3. Re-validate live: `.venv/bin/python -m mynicelib open` should move the gate and a
+   following `status` should read `opening`/`open`. Then `close`.
+4. Then: events/`listen`, cloud `approve_user`, HA wrapper.
+
+A decompiled-source dig for the exact `change()`/`DoorAction` serialization was started
+and then **halted in favor of the byte capture** (ground truth beats jadx guessing);
+`work/jadx-out` is still there if wanted (`BaseWiFiProtocol.change()`,
+`AutomationRepositoryImpl.changeCommand()`, `com.niceforyou.nhk_core.CoreProtocol`).
+
+---
 
 ## Where things are
 
