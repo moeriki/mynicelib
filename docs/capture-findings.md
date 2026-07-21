@@ -24,6 +24,10 @@ with the MyNice app `com.niceforyou.welcome` 1.3.1. The reverse-engineered docs 
 - ✅ **(chunk 3) The `CHANGE` gate-move command is byte-captured & verified** — it's
   `<T4Action>` (base64 code), `<Sign>` LAST, no PIN. Fixes the chunk 2 CHANGE bug and
   the wrong `<DoorAction>` guess. Full command-code table + golden vector in §7.
+- ✅ **(chunk 4) The stuck-`closing` quirk is device/firmware-side, not a lib bug** — the
+  app's "Step-by-Step" is byte-identical to the lib's `step()` (`001`); zero wire delta.
+  The gate **auto-closes after ~10–15 s**, an independent state change and the prime
+  suspect for the stuck status. Full app command map + analysis in §8.
 
 ---
 
@@ -193,6 +197,81 @@ Sign = base64_nowrap( SHA256( SHA256(prefix_utf8) ‖ sessionPassword ) )
 Reproduced independently in Python — matches. The `formatMessage` mechanism is identical
 to STATUS; only `<Sign>`'s position (last, after the body) changes for body-bearing
 requests.
+
+## 8. Full CHANGE command map + the "closing" stuck-status quirk (chunk 4)
+
+Captured 2026-07-21 on the emulator (`Pixel_3a_API_33_arm64-v8a`, same `formatMessage`
+frida rig). Goal: validate whether the **official app** exhibits the device-side
+stuck-`DoorStatus=closing`-while-physically-closed quirk under the **same order of
+operations** the lib used, and find any app-vs-lib delta on the wire.
+
+**How the app's control UI is laid out.** A **short tap** on the Home tile does *not*
+actuate — it opens the gate **detail view**. **Show more** in that view expands the full
+button set. Every button emits exactly **one** `CHANGE` (one `formatMessage`), `<Sign>`
+LAST, **no follow-up/finalizing command afterward**.
+
+| Detail-view button | Wire element captured | Value |
+|---|---|---|
+| Open | `<DoorAction>open</DoorAction>` | word |
+| Stop | `<DoorAction>stop</DoorAction>` | word *(inferred; Open/Close captured verbatim)* |
+| Close | `<DoorAction>close</DoorAction>` | word |
+| **Step-by-Step** | `<T4Action>MDAx</T4Action>` | **`001`** |
+| Stop as remote | `<T4Action>MDAy</T4Action>` | `002` |
+| Open as remote | `<T4Action>MDAz</T4Action>` | `003` |
+| Close as remote | `<T4Action>MDA0</T4Action>` | `004` |
+
+**Key result — there is ZERO wire delta on the path that triggered the quirk.** The app's
+**Step-by-Step** button sends byte-for-byte the same request as the lib's `step()`:
+`<T4Action>MDAx</T4Action>` (`001`), `<Sign>` last. The device cannot tell the app and the
+lib apart, so any stuck-`closing` the lib provokes via `001`, the app provokes identically.
+This confirms the quirk is **device/firmware-side**, not a lib bug.
+
+Resolution of the chunk-3 handoff hypotheses:
+- **#1 (detail view sends explicit 003/004 instead of 001): partially true but not the fix.**
+  The detail view *does* expose `003`/`004` (the "…as remote" buttons) and `<DoorAction>`
+  word commands — but its **Step-by-Step is still `001`**, identical to us. The app is not
+  doing something magically different for the same step action.
+- **#2 (app sends a follow-up command after CHANGE we omit): DISPROVEN.** One CHANGE per
+  button press, nothing after.
+- **#3 (firmware quirk the app inherits too): CONFIRMED as the operative explanation.**
+
+**Observed behavior (app-driven, `001` only):** the first open/close cycle settles cleanly
+(`Opened` → `Closed`), matching the lib. Across ~15 successive Step-by-Step presses the
+observed state **desyncs from a naive press-count model** (an odd number of presses from
+`Closed` ended `Opened`, etc.), because `001` leaves direction to the device's own state
+machine **and** the gate is changing state on its own (see auto-close below). The specific
+stuck-`closing`-while-closed was **not reproducible on demand** here (consistent with the
+lib seeing it only intermittently, on "a later cycle").
+
+**⚠ The gate AUTO-CLOSES after a ~10–15 s timeout (user-confirmed).** This is the single
+most important behavioral fact for interpreting states, and the **prime suspect for the
+stuck-`closing`**:
+- Auto-close is a **background state change independent of any app/lib command**. Any status
+  or press-count model that assumes state only changes in response to our commands is wrong —
+  the gate may be mid-auto-close (`closing`) or already re-closed when we next read it.
+- **Likely stuck-`closing` mechanism:** a `001` (step) issued *while the gate is already
+  auto-closing*, or the auto-close motion finishing without the controller latching the
+  fully-closed limit event, leaves `DoorStatus=closing` (Obstruct=0) with the gate physically
+  seated closed. Both the app and the lib are equally exposed — the auto-close is device-side.
+- **Practical implications for the lib:** (a) don't treat a post-command `closing` as an error
+  — poll STATUS and expect it to resolve to `closed` within the timeout, and treat a
+  `closing` that persists well past ~20 s as the known device quirk, not a lib fault;
+  (b) if you need the gate to *stay* open, a single `open`/`003` is not enough — it will
+  auto-close; (c) prefer explicit `close`/`004` over bare `step` so a close command is never
+  ambiguously interpreted against an in-progress auto-close.
+
+**Actionable delta = command CHOICE, not serialization.** Explicit **Close**
+(`<DoorAction>close</DoorAction>`) and **Close as remote** (`004`) each drove a deterministic
+`Opened`→`Closed` end-state in testing, whereas bare **`001`** is the drift-prone one. The
+lib already maps `open/close/stop` → `003/004/002` ("…as remote"); prefer those (or explicit
+`<DoorAction>` close) over bare `step()` whenever a definite end-state matters.
+
+> Caveat / one loose end: the detail-view **Open** (`<DoorAction>open</DoorAction>`) did
+> **not** appear to move the gate from `Closed` in one trial (STATUS still read `closed`),
+> yet **Close** (`<DoorAction>close</DoorAction>`) moved `Opened`→`Closed` fine. The
+> `<DoorAction>` word-form open may be unreliable on this automation; the `<T4Action>`
+> `003`/`004` path is the proven one and is what the lib uses. Worth one more capture to
+> confirm before relying on `<DoorAction>` words.
 
 ## Repro notes
 
