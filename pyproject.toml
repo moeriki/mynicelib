@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mynicelib"
-version = "0.1.0"
+version = "0.2.0"
 description = "Dependency-light client for Nice IT4WIFI / NHK gates (usable from Home Assistant)"
-readme = "AGENTS.md"
+readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [{ name = "Dieter Luypaert" }]

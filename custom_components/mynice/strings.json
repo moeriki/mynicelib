@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to your Nice gate",
+        "description": "Enter an already-paired NHK identity (the credentials the MyNice app stores after pairing).",
+        "data": {
+          "username": "Username",
+          "pairing_password": "Pairing password",
+          "source": "Source ID",
+          "target": "Gate MAC address",
+          "host": "Host",
+          "port": "Port"
+        },
+        "data_description": {
+          "username": "The NHK username of an approved user on the device (e.g. user_00000).",
+          "pairing_password": "The long-lived pairingPassword issued when that user paired.",
+          "source": "The client/app UDID the user was paired with (e.g. ios_app_XXXXXXX).",
+          "target": "The IT4WIFI module MAC, with colons (e.g. AA:BB:CC:DD:EE:FF).",
+          "host": "Leave the default to go through Nice's cloud relay, or set the gate's LAN IP.",
+          "port": "7890 for the cloud relay, 8080 for direct LAN."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the gate or relay.",
+      "invalid_auth": "The gate rejected the credentials (username, pairing password, or source ID).",
+      "unknown": "Unexpected error — check the logs."
+    },
+    "abort": {
+      "already_configured": "This gate is already configured."
+    }
+  },
+  "entity": {
+    "button": {
+      "step": {
+        "name": "Step"
+      }
+    }
+  }
+}

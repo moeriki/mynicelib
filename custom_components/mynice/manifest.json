@@ -1,0 +1,12 @@
+{
+  "domain": "mynice",
+  "name": "MyNice Gate (Nice IT4WIFI)",
+  "codeowners": ["@moeriki"],
+  "config_flow": true,
+  "documentation": "https://github.com/moeriki/mynicelib",
+  "integration_type": "device",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/moeriki/mynicelib/issues",
+  "requirements": [],
+  "version": "0.2.0"
+}

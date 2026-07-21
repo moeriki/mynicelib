@@ -11,4 +11,4 @@ from .client import GateClient
 from .messages import DoorStatus
 
 __all__ = ["GateClient", "DoorStatus"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"

@@ -25,6 +25,7 @@ ETX = 0x03
 _LOG = logging.getLogger(__name__)
 
 EventCallback = Callable[[Envelope], None]
+DisconnectCallback = Callable[[], None]
 
 
 class TransportError(Exception):
@@ -64,11 +65,13 @@ class NHKTransport:
     """
 
     def __init__(self, host: str, port: int, *, timeout: float = 5.0,
-                 event_callback: EventCallback | None = None):
+                 event_callback: EventCallback | None = None,
+                 disconnect_callback: DisconnectCallback | None = None):
         self.host = host
         self.port = port
         self.timeout = timeout
         self.event_callback = event_callback
+        self.disconnect_callback = disconnect_callback
         self._sock: ssl.SSLSocket | None = None
         self._reader: threading.Thread | None = None
         self._closing = threading.Event()
@@ -174,6 +177,11 @@ class NHKTransport:
                     buf.append(byte)
         if not self._closing.is_set():
             _LOG.debug("reader loop ended (socket closed by peer)")
+            if self.disconnect_callback is not None:
+                try:
+                    self.disconnect_callback()
+                except Exception:  # noqa: BLE001
+                    _LOG.exception("disconnect callback raised")
 
     def _dispatch(self, raw: bytes) -> None:
         try:

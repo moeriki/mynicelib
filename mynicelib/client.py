@@ -25,6 +25,7 @@ RELAY_PORT = 7890
 LOCAL_PORT = 8080
 
 StatusListener = Callable[[DoorStatus], None]
+DisconnectListener = Callable[[], None]
 
 
 class ProtocolError(Exception):
@@ -73,6 +74,7 @@ class GateClient:
         self._counter = itertools.count(1)
         self._counter_lock = threading.Lock()
         self._status_listeners: list[StatusListener] = []
+        self._disconnect_listeners: list[DisconnectListener] = []
 
     # -- ids --------------------------------------------------------------------
 
@@ -89,7 +91,11 @@ class GateClient:
     def connect(self) -> None:
         """Open the transport and derive a signing session via ``CONNECT``."""
         self._transport = NHKTransport(
-            self.host, self.port, timeout=self.timeout, event_callback=self._on_event
+            self.host,
+            self.port,
+            timeout=self.timeout,
+            event_callback=self._on_event,
+            disconnect_callback=self._on_disconnect,
         )
         self._transport.connect()
         try:
@@ -208,6 +214,23 @@ class GateClient:
     def add_status_listener(self, listener: StatusListener) -> None:
         """Register a callback invoked with a ``DoorStatus`` on each pushed event."""
         self._status_listeners.append(listener)
+
+    def add_disconnect_listener(self, listener: DisconnectListener) -> None:
+        """Register a callback invoked when the connection drops unexpectedly.
+
+        Fires from the transport's reader thread when the peer closes the socket
+        (never on an explicit :meth:`close`). Use it to schedule a reconnect —
+        listeners survive reconnects, so registering once is enough.
+        """
+        self._disconnect_listeners.append(listener)
+
+    def _on_disconnect(self) -> None:
+        self._session = None
+        for listener in list(self._disconnect_listeners):
+            try:
+                listener()
+            except Exception:  # noqa: BLE001
+                _LOG.exception("disconnect listener raised")
 
     def _on_event(self, envelope: Envelope) -> None:
         if envelope.type != "CHANGE":

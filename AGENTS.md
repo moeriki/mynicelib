@@ -8,6 +8,8 @@ ground truth.
 ## What's here
 
 ```
+custom_components/mynice/  Home Assistant custom integration (HACS-shaped; vendors the lib —
+                      re-sync with tools/vendor_lib.py after lib changes)
 mynicelib/            the library (zero runtime deps; discovery extra needs zeroconf)
   crypto.py           pairing/session key derivation + the <Sign> algorithm
   transport.py        trust-all TLS socket, STX/ETX framing, request/response + event listener
@@ -65,8 +67,13 @@ pairing/session/signing/socket), `com.niceforyou.nhk_wifi_accessory` (IT4WIFI
 Reverse-engineering is **done and validated**. The library is built and works live via the
 relay: signed `STATUS` reads real state, and `step` physically moves the gate
 (`closed → opening → open` and back), push events stream. 28 unit tests pass, including the
-golden `<Sign>` vectors. **Left to do:** wire up the cloud `approve_user` end-to-end against
-a real pending user, and a Home Assistant wrapper.
+golden `<Sign>` vectors. The **Home Assistant integration** lives in
+`custom_components/mynice/` (config flow, gate cover + step button, push updates,
+auto-reconnect) with `hacs.json` at the root so the repo is HACS-installable once pushed
+to a public GitHub repo (README has the my.home-assistant.io badge). **Left to do:** push
+to GitHub (APKs/work/ are gitignored, but double-check before publishing), tag a release
+for HACS, wire up the cloud `approve_user` end-to-end against a real pending user, and
+test the integration inside a live Home Assistant.
 
 ## Running it
 
