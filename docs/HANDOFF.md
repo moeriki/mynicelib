@@ -13,7 +13,15 @@ committed docs — read those first.
 
 ---
 
-## Session 2026-07-21 (latest) — lib CHANGE fixed & VALIDATED LIVE ✅; one open quirk (chunk 4)
+## Session 2026-07-21 (latest) — lib CHANGE fixed & VALIDATED LIVE ✅; closing quirk RESOLVED (chunk 4)
+
+> **Chunk 4 is now DONE — see `docs/capture-findings.md` §8.** The stuck-`closing` quirk was
+> re-captured against the official app on the emulator and is **device/firmware-side, not a
+> lib bug**: the app's "Step-by-Step" is byte-identical to the lib's `step()` (`001`), one
+> CHANGE per press with no follow-up (disproving hypotheses #1 and #2 below). The gate
+> **auto-closes after ~10–15 s** — a background, command-independent state change and the
+> prime suspect for the intermittent stuck `closing`. Full app command map + guidance in §8.
+> Everything below in this section is the original pre-validation write-up, kept for history.
 
 The chunk-3 findings are now **in the code and validated against the real gate**
 (commit `Fix CHANGE to captured <T4Action> wire format`). `messages.build_change_request`
