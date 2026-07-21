@@ -13,7 +13,45 @@ committed docs — read those first.
 
 ---
 
-## Session 2026-07-21 (latest) — CHANGE command byte-captured ✅ (chunk 3)
+## Session 2026-07-21 (latest) — lib CHANGE fixed & VALIDATED LIVE ✅; one open quirk (chunk 4)
+
+The chunk-3 findings are now **in the code and validated against the real gate**
+(commit `Fix CHANGE to captured <T4Action> wire format`). `messages.build_change_request`
+emits `<T4Action>` (base64 code) with `<Sign>` last; a `T4Action` enum carries the full
+command table; `client` exposes `step()` (the byte-verified `001`), `open/close/stop`
+(003/004/002 "as remote"), and a generic `change(action)`; the CLI gained `step`. The
+golden CHANGE vector from findings §7 reproduces byte-exactly in the tests (28 pass).
+
+**Live validation (via the relay, from the host — no emulator):**
+- ✅ `step` **physically moves the gate**: `closed → opening → open`, and back
+  `open → closing → closed`. The chunk-2 "CHANGE doesn't move the gate" bug is DEAD.
+- ✅ Push events work: the device streamed `opening` / `open` / `closing` to the
+  status listener.
+- ✅ STATUS unchanged by the Sign-last edit (still reads real state).
+
+**One open quirk (NOT a lib bug — for the next analysis session):** after driving the
+gate with bare **step-by-step (`001`)**, the device gets stuck reporting
+`DoorStatus=closing` (with `Obstruct=0`) even though the gate is **physically closed**.
+Crucially, the **official MyNice iOS app shows the identical `closing`** state — so our
+lib is faithful; this is device-side. The first open/close cycle settled to `closed`
+cleanly in ~15s; a later cycle did not. Hypotheses to settle with a fresh emulator
+capture:
+1. The app's **gate *detail* view** may send explicit **open/close (`003`/`004`)**, not
+   the tile's `001` — and explicit codes may produce clean end states. Chunk 3 only
+   captured the *tile*.
+2. The app may send a **follow-up in the series** after `CHANGE` (a `SUBSCRIBE`, a
+   repeated `STATUS`, or a finalizing command) that we omit.
+3. Pure firmware quirk the app inherits too → nothing to fix.
+
+**Next (analysis session):** re-capture on the emulator — the **detail view** open AND
+close (not just the tile), plus everything the app sends *after* the CHANGE and while
+idle, and check whether the app can itself return the gate to a clean `closed`. Same
+frida rig as chunk 1/3 (`formatMessage` hook). Then a follow-up session to apply any
+lib change.
+
+---
+
+## Session 2026-07-21 — CHANGE command byte-captured ✅ (chunk 3)
 
 **The chunk 2 CHANGE bug is SOLVED.** Byte-captured a live gate move from the app (same
 frida rig as chunk 1) — full write-up in `docs/capture-findings.md` §7 and the rewritten
