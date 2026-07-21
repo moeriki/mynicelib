@@ -1,6 +1,7 @@
 """CLI for a live round-trip against the real gate (via the cloud relay by default).
 
     python3 -m mynicelib status
+    python3 -m mynicelib step              # step-by-step (001) — what the app tile sends
     python3 -m mynicelib open|close|stop
     python3 -m mynicelib listen           # print pushed state events until Ctrl-C
 
@@ -9,9 +10,11 @@ with the ``NHK_*`` keys captured in chunk 1:
     NHK_USERNAME, NHK_SOURCE, NHK_TARGET_MAC, NHK_PAIRING_PASSWORD,
     NHK_RELAY_HOST, NHK_RELAY_PORT
 
-NOTE: ``open``/``close``/``stop`` physically move the gate; ``status``/``listen`` are
-read-only. This opens an authenticated TLS session to the external relay — run it only
-when you intend to hit the live device.
+NOTE: ``step``/``open``/``close``/``stop`` physically move the gate; ``status``/``listen``
+are read-only. This opens an authenticated TLS session to the external relay — run it
+only when you intend to hit the live device. ``step`` is the only byte-verified move
+command (it reproduces the app tile); ``open``/``close``/``stop`` use the "as remote"
+codes and only work where the gate's hardware advertises them.
 """
 
 from __future__ import annotations
@@ -56,7 +59,7 @@ def _client_from_env(env: dict[str, str], timeout: float) -> GateClient:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mynicelib", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["status", "open", "close", "stop", "listen"])
+    parser.add_argument("command", choices=["status", "step", "open", "close", "stop", "listen"])
     parser.add_argument("--env", default=".env.local", help="env file with NHK_* keys")
     parser.add_argument("--timeout", type=float, default=8.0)
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -72,6 +75,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"connected (session id={client._session.id})", file=sys.stderr)  # noqa: SLF001
         if args.command == "status":
             print(client.status().value)
+        elif args.command == "step":
+            client.step()
+            print("step command sent")
         elif args.command == "open":
             client.open()
             print("open command sent")

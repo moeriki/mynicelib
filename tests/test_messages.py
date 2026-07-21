@@ -3,7 +3,7 @@
 import unittest
 
 from mynicelib import crypto, messages
-from mynicelib.messages import DoorAction, DoorStatus
+from mynicelib.messages import DoorStatus, T4Action
 
 SESSION_PW_HEX = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 GOLDEN_SIG = "4UjQJW0e0KinBZZ1I+t9tcY06717Uy9L1RBZuhorOmA="
@@ -55,28 +55,85 @@ class TestSerializationRules(unittest.TestCase):
         self.assertIn('target="AA:BB:CC:DD:EE:FF"', self._status())
 
 
+# Golden CHANGE vector — captured live from com.niceforyou.welcome 1.3.1,
+# docs/capture-findings.md §7. Step-by-step (001 -> MDAx), <Sign> last.
+CHANGE_SESSION_PW_HEX = "0f0e0d0c0b0a09080706050403020100f0e0d0c0b0a090807060504030201000"
+CHANGE_GOLDEN_SIG = "MrlzL7g0fj58oO7K02y1Ddgh2P44v98TpTcgWUiatFQ="
+CHANGE_GOLDEN_WIRE = (
+    '<Request gw="" id="1537" protocolType="NHK" protocolVersion="1.0" '
+    'source="ios_app_XXXXXXX" target="AA:BB:CC:DD:EE:FF" type="CHANGE">\r\n'
+    "   <Devices>\r\n"
+    '      <Device id="1">\r\n'
+    "         <Services>\r\n"
+    "            <T4Action>MDAx</T4Action>\r\n"
+    "         </Services>\r\n"
+    "      </Device>\r\n"
+    "   </Devices>\r\n"
+    f"   <Sign>{CHANGE_GOLDEN_SIG}</Sign>\r\n"
+    "</Request>"
+)
+
+
+class TestChangeGolden(unittest.TestCase):
+    def test_change_reproduces_captured_frame(self):
+        xml = messages.build_change_request(
+            msg_id=1537,
+            source="ios_app_XXXXXXX",
+            target="AA:BB:CC:DD:EE:FF",
+            session_password=crypto.hex_to_bytes(CHANGE_SESSION_PW_HEX),
+            action=T4Action.STEP_BY_STEP,
+        )
+        self.assertEqual(xml, CHANGE_GOLDEN_WIRE)
+
+    def test_default_action_is_step_by_step(self):
+        # The app tile sends step-by-step; that is our default and the byte-verified one.
+        default = messages.build_change_request(
+            msg_id=1537, source="ios_app_XXXXXXX", target="AA:BB:CC:DD:EE:FF",
+            session_password=crypto.hex_to_bytes(CHANGE_SESSION_PW_HEX),
+        )
+        self.assertEqual(default, CHANGE_GOLDEN_WIRE)
+
+
 class TestChangeMessage(unittest.TestCase):
-    def test_change_open_has_sign_first_and_dooraction(self):
+    def test_change_uses_t4action_base64_not_dooraction(self):
         xml = messages.build_change_request(
             msg_id=258, source="s", target="AA:BB:CC:DD:EE:FF",
-            session_password=b"\x00" * 32, action=DoorAction.OPEN,
+            session_password=b"\x00" * 32, action=T4Action.OPEN,
         )
-        self.assertLess(xml.index("<Sign>"), xml.index("<Devices>"))
-        self.assertIn("<DoorAction>open</DoorAction>", xml)
+        self.assertIn("<T4Action>MDAz</T4Action>", xml)  # base64("003")
+        self.assertNotIn("<DoorAction>", xml)
         self.assertIn('<Device id="1">', xml)
 
-    def test_change_signature_covers_only_envelope_prefix(self):
-        # Because <Sign> is first, the signed prefix equals the STATUS-style prefix:
-        # the body must not change the signature.
-        session = b"\x11" * 32
-        change = messages.build_change_request(
-            msg_id=513, source="ios_app_XXXXXXX", target="AA:BB:CC:DD:EE:FF",
-            session_password=session, action=DoorAction.CLOSE,
+    def test_sign_is_last_child_after_body(self):
+        xml = messages.build_change_request(
+            msg_id=258, source="s", target="AA:BB:CC:DD:EE:FF",
+            session_password=b"\x00" * 32, action=T4Action.STEP_BY_STEP,
         )
-        # Recompute expected sig over the prefix up to <Sign>.
+        # <Sign> follows the whole <Devices> body, not preceding it.
+        self.assertGreater(xml.index("<Sign>"), xml.index("</Devices>"))
+
+    def test_signature_covers_the_body(self):
+        # With <Sign> last, the signed prefix includes the <Devices> body, so a
+        # different command must change the signature.
+        session = b"\x11" * 32
+        common = dict(msg_id=513, source="ios_app_XXXXXXX",
+                      target="AA:BB:CC:DD:EE:FF", session_password=session)
+        change = messages.build_change_request(action=T4Action.STEP_BY_STEP, **common)
+        # Recompute expected sig over the prefix up to <Sign> — must match.
         prefix = change[: change.index("<Sign>")].encode("utf-8")
         expected = crypto.sign_prefix(prefix, session)
         self.assertIn(f"<Sign>{expected}</Sign>", change)
+        # A different action yields a different body and therefore a different signature.
+        other = messages.build_change_request(action=T4Action.CLOSE, **common)
+        other_sig = other[other.index("<Sign>") + len("<Sign>") : other.index("</Sign>")]
+        self.assertNotEqual(expected, other_sig)
+
+    def test_t4action_wire_encoding(self):
+        self.assertEqual(T4Action.STEP_BY_STEP.wire, "MDAx")
+        self.assertEqual(T4Action.STOP.wire, "MDAy")
+        self.assertEqual(T4Action.OPEN.wire, "MDAz")
+        self.assertEqual(T4Action.CLOSE.wire, "MDA0")
+        self.assertEqual(T4Action.RELEASE_AND_CLOSE.wire, "MDFh")
 
 
 class TestConnectAndParsing(unittest.TestCase):

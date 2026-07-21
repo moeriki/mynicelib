@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import crypto, messages
-from .messages import DoorAction, DoorStatus, Envelope
+from .messages import DoorStatus, Envelope, T4Action
 from .transport import NHKTransport, TransportError
 
 _LOG = logging.getLogger(__name__)
@@ -165,7 +165,8 @@ class GateClient:
             raise ProtocolError("STATUS rejected by device")
         return messages.parse_door_status(resp, self.device_id)
 
-    def _change(self, action: DoorAction) -> Envelope:
+    def change(self, action: T4Action) -> Envelope:
+        """Send any signed ``CHANGE`` (``<T4Action>``) command; return the reply."""
         transport, session = self._require_session()
         msg_id = self._next_msg_id()
         xml = messages.build_change_request(
@@ -179,20 +180,28 @@ class GateClient:
         )
         resp = transport.request(xml, msg_id)
         if resp.has_error:
-            raise ProtocolError(f"CHANGE {action.value} rejected by device")
+            raise ProtocolError(f"CHANGE {action.name} ({action.value}) rejected by device")
         return resp
 
+    def step(self) -> None:
+        """Send step-by-step (``001``) — exactly what the app tile does.
+
+        This is the only byte-verified command; for a step-by-step gate the device
+        decides open vs close itself.
+        """
+        self.change(T4Action.STEP_BY_STEP)
+
     def open(self) -> None:
-        """Command the gate to open."""
-        self._change(DoorAction.OPEN)
+        """Command the gate to open ("open as remote", ``003``)."""
+        self.change(T4Action.OPEN)
 
     def close_gate(self) -> None:
-        """Command the gate to close. (Named to avoid clashing with ``close()``.)"""
-        self._change(DoorAction.CLOSE)
+        """Command the gate to close ("close as remote", ``004``). Named to avoid ``close()``."""
+        self.change(T4Action.CLOSE)
 
     def stop(self) -> None:
-        """Command the gate to stop."""
-        self._change(DoorAction.STOP)
+        """Command the gate to stop ("stop as remote", ``002``)."""
+        self.change(T4Action.STOP)
 
     # -- events -----------------------------------------------------------------
 
@@ -217,7 +226,7 @@ __all__ = [
     "ProtocolError",
     "TransportError",
     "DoorStatus",
-    "DoorAction",
+    "T4Action",
     "RELAY_HOST",
     "RELAY_PORT",
     "LOCAL_PORT",

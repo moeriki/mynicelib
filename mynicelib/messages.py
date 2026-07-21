@@ -2,13 +2,17 @@
 
 We emit the XML **ourselves**, byte-for-byte, rather than via a generic serializer,
 because the ``<Sign>`` signature covers the literal serialized bytes. The layout is
-the one verified in ``docs/capture-findings.md`` §5:
+the one verified in ``docs/capture-findings.md`` §5 (STATUS) and §7 (CHANGE):
 
 * No ``<?xml?>`` prolog — the document starts at ``<Request``.
 * Envelope attributes in **alphabetical** order:
   ``gw id protocolType protocolVersion source target type``.
 * ``gw=""`` is always present (never omitted); ``target`` keeps its colons.
-* 3-space indent, **CRLF** line endings; ``<Sign>`` is the first child, on its own line.
+* 3-space indent, **CRLF** line endings.
+* ``<Sign>`` is always the **last** child, on its own line, and its signature covers
+  every byte before the literal ``<Sign>`` tag. For a body-less request (STATUS) that
+  is just the envelope + indent; for a body-bearing request (CHANGE) the signature
+  therefore also covers the ``<Devices>`` body.
 
 Framing (STX/ETX) is handled by ``transport``; this module returns/consumes the raw
 XML string only.
@@ -16,6 +20,7 @@ XML string only.
 
 from __future__ import annotations
 
+import base64
 import enum
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -29,10 +34,52 @@ PROTOCOL_TYPE = "NHK"
 PROTOCOL_VERSION = "1.0"
 
 
-class DoorAction(str, enum.Enum):
-    OPEN = "open"
-    CLOSE = "close"
-    STOP = "stop"
+class T4Action(str, enum.Enum):
+    """IT4WIFI gate-move command codes (``AutomationAction.Type``).
+
+    The enum value is the 3-char ASCII code; on the wire it is sent as
+    ``base64(value)`` inside a ``<T4Action>`` element (see ``docs/protocol/03`` and the
+    byte-captured golden vector in ``docs/capture-findings.md`` §7). Use :attr:`wire` to
+    get that base64 text.
+
+    The MyNice app tile always sends :attr:`STEP_BY_STEP` (``001``) — for a step-by-step
+    gate the device's own state machine decides open vs close. The explicit
+    ``OPEN``/``CLOSE``/``STOP`` "as remote" codes and the rest are available only where
+    the hardware advertises them (a support bitmask,
+    ``SupportedAutomationActionsKt``); ``001`` is the only code byte-verified against our
+    device.
+    """
+
+    STEP_BY_STEP = "001"  # the app tile; byte-captured
+    STOP = "002"
+    OPEN = "003"
+    CLOSE = "004"
+    PARTIAL_OPEN_1 = "005"
+    PARTIAL_OPEN_2 = "006"
+    PARTIAL_OPEN_3 = "007"
+    APARTMENT_STEP_BY_STEP = "00b"
+    STEP_BY_STEP_HP = "00c"
+    OPEN_AND_BLOCK = "00d"
+    CLOSE_AND_BLOCK = "00e"
+    BLOCK = "00f"
+    RELEASE = "010"
+    LIGHT_TIMER_ON = "011"
+    LIGHT_TIMER_TOGGLE = "012"
+    STEP_BY_STEP_DOOR_MASTER = "013"
+    OPEN_DOOR_MASTER = "014"
+    CLOSE_DOOR_MASTER = "015"
+    STEP_BY_STEP_DOOR_SLAVE = "016"
+    OPEN_DOOR_SLAVE = "017"
+    CLOSE_DOOR_SLAVE = "018"
+    RELEASE_AND_OPEN = "019"
+    RELEASE_AND_CLOSE = "01a"
+    ENABLE_BLUEBUS_INPUTS = "01b"
+    DISABLE_BLUEBUS_INPUTS = "01c"
+
+    @property
+    def wire(self) -> str:
+        """The base64 text carried inside ``<T4Action>`` (e.g. ``001`` -> ``MDAx``)."""
+        return base64.b64encode(self.value.encode("ascii")).decode("ascii")
 
 
 class DoorStatus(str, enum.Enum):
@@ -95,16 +142,17 @@ def build_signed_request(
 ) -> str:
     """Build a session-authenticated request and fill in ``<Sign>``.
 
-    ``<Sign>`` is emitted first, so the signed prefix is just the envelope plus the
-    3-space indent — matching the captured STATUS layout exactly. Any ``body_children``
-    (already-indented relative to the envelope's children) follow the Sign line.
+    ``<Sign>`` is emitted **last**, so the signed prefix is the envelope plus any
+    ``body_children`` (already-indented relative to the envelope's children) up to the
+    ``<Sign>`` tag. For a body-less STATUS that is just the envelope + 3-space indent;
+    for a CHANGE the signature covers the ``<Devices>`` body too — both verified
+    byte-exactly (``docs/capture-findings.md`` §5 and §7).
     """
     open_tag = _request_open_tag(
         gw=gw, msg_id=msg_id, source=source, target=target, req_type=req_type
     )
-    children = ["<Sign></Sign>"]
-    if body_children:
-        children.extend(body_children)
+    children = list(body_children) if body_children else []
+    children.append("<Sign></Sign>")
     message = _assemble(open_tag, children)
 
     marker = "<Sign>"
@@ -128,17 +176,21 @@ def build_status_request(*, msg_id: int, source: str, target: str, session_passw
 
 
 def build_change_request(*, msg_id: int, source: str, target: str, session_password: bytes,
-                         action: DoorAction, device_id: str = "1", gw: str = "") -> str:
-    """A signed ``CHANGE`` request carrying ``<DoorAction>`` for an IT4WIFI gate.
+                         action: T4Action = T4Action.STEP_BY_STEP, device_id: str = "1",
+                         gw: str = "") -> str:
+    """A signed ``CHANGE`` request carrying ``<T4Action>`` for an IT4WIFI gate.
 
-    Body layout follows ``docs/protocol/03``; it was not byte-captured, so validate it
-    against the live device on first use.
+    Byte-captured live from ``com.niceforyou.welcome`` 1.3.1 — see
+    ``docs/capture-findings.md`` §7 for the golden vector. The command element is
+    ``<T4Action>`` whose text is ``base64(code)`` (:attr:`T4Action.wire`); ``<Sign>``
+    follows the body and its signature covers the body. The default
+    :attr:`T4Action.STEP_BY_STEP` reproduces the app tile exactly.
     """
     body = [
         "<Devices>",
         f'{INDENT}<Device id="{device_id}">',
         f"{INDENT * 2}<Services>",
-        f"{INDENT * 3}<DoorAction>{action.value}</DoorAction>",
+        f"{INDENT * 3}<T4Action>{action.wire}</T4Action>",
         f"{INDENT * 2}</Services>",
         f"{INDENT}</Device>",
         "</Devices>",
