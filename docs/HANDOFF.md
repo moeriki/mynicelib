@@ -1,9 +1,15 @@
 # Handoff — mynicelib (Nice IT4WIFI / NHK for Home Assistant)
 
-Written 2026-07-21. Two chunks of work remain, to be picked up **serially in fresh
-contexts**: (1) capture & validate the auth/protocol flow from the emulator, then
-(2) build the Python library. This doc orients a fresh agent; it does **not** repeat
+Written 2026-07-21. **Chunk 1 (capture & validate) is DONE** — see
+`docs/capture-findings.md`. Only **chunk 2 (build the Python library)** remains, to be
+picked up in a fresh context. This doc orients a fresh agent; it does **not** repeat
 what's already in the committed docs — read those first.
+
+> **Chunk 2 starts here:** read `docs/capture-findings.md` first — it has the verified
+> `<Sign>` vector, the serialization corrections (the docs guessed wrong on several
+> points), the confirmed relay transport, and the extracted credentials. The account
+> password and the NHK `pairingPassword` are in the gitignored `.env.local`
+> (`NHK_*` keys) — never commit them.
 
 ## Where things are
 
@@ -32,48 +38,29 @@ what's already in the committed docs — read those first.
 
 ---
 
-## Chunk 1 — Capture & validate the auth/protocol flow
+## Chunk 1 — Capture & validate the auth/protocol flow ✅ DONE
 
-**Goal:** turn the reconstructed protocol (in `docs/`) from "reverse-engineered" to
-"verified against real bytes", and extract the credentials the lib will need.
+Full write-up in **`docs/capture-findings.md`**. Summary of what it settled:
 
-Concretely, confirm/obtain:
-1. **Cloud OAuth**: real `POST oauth/token?grant_type=password` request + response
-   shape, and that the Basic client cred in `docs/cloud/01-overview-and-auth.md` is
-   accepted. Then the exact `PUT api/v1/accessoryuser` behaviour when sending
-   `permissions:"user"` (does the backend honour it? — the open question in
-   `docs/cloud/03-user-approval.md`).
-2. **NHK socket**: whether the emulator used the cloud relay (`…:7890`) or local
-   (`:443/:8080`), and a real captured `CHANGE`/`STATUS` exchange to validate the
-   **`<Sign>` byte layout** (the single biggest risk for the lib — see chunk 2).
-3. **The stored `pairingPassword`** for the user's device (needed by the lib to
-   CONNECT without re-pairing).
+- ✅ **Cloud OAuth** validated (`HTTP 200`; doc fixes: `token_type=Bearer`, extra
+  `scope`). ✅ **Bearer REST** works; the account is **ADMIN** of the gate.
+- ✅ **Transport = cloud relay** `integration.niceappdomain.com:7890` (confirmed by the
+  device's live TCP connection). The NAT'd emulator never touches the LAN.
+- ✅ **`<Sign>` byte layout VERIFIED** — reproduced byte-exactly against 5 real captured
+  messages. Corrected the docs: no `<?xml?>` prolog, **alphabetical** attribute order,
+  `gw=""` always present, `target` keeps colons, CRLF + 3-space indent.
+- ✅ **`pairingPassword` extracted** → `.env.local` (`NHK_*`). Plus the setup code and
+  device metadata (MAC `AA:BB:CC:DD:EE:FF`, deviceId `1`, automation `SLIGHTR10`).
 
-**Suggested approach (two layers, because two transports):**
-- *Cloud REST (HTTP/TLS, standard):* run **mitmproxy** with its CA installed on the
-  emulator; set the AVD proxy. Captures `oauth/token` + all `api/v1/*`. Easy.
-- *NHK socket (raw TLS with trust-all certs, not HTTP):* mitmproxy won't parse it, but
-  the client does **no cert validation / no pinning** (`NHKConnection.envelopSSLConnection`
-  trusts all), so a transparent TCP+TLS MITM with your own cert works. Simpler still:
-  **Frida-hook the plaintext** — hook `com.niceforyou.nhk.util.NHKParseMessage.formatMessage`
-  (args = pre-STX/ETX XML + sessionPassword) and `NHKConnection.write` to dump exact
-  outgoing bytes, and `com.niceforyou.nhk.util.Algorithms` to dump `pairingPassword`/
-  `sessionPassword`. Also hook/read the Room DB `NhkExtraDatabase` / `NhkCredentialsDao`
-  (credential is stored, likely encrypted via `com.nice.sdk…Cryptography`).
-- *Rooting the Play image:* the `MyNice_Play_API35` AVD is a Play (production) image;
-  either (a) recreate the AVD from a **Google APIs (non-Play) x86_64** system image
-  (`adb root` works), or (b) run `frida-server`/`frida-gadget`. Non-Play image is the
-  low-friction path.
+**Deliberately left for a go-ahead (see findings §2, §6):** the `PUT accessoryuser`
+`wait→user` unblock was **not fired** (mutates access control; no pending `hass_nicegate`
+user exists right now), and no live `CHANGE`/round-trip was run (moves the physical
+gate). A ready read-only relay validator sits at `tmp/relay_status.py` if wanted.
 
-**Deliverable:** a short `docs/capture-findings.md` recording: real request/response
-samples (redacted), confirmed transport (relay vs local + port), a verified
-`<Sign>` example (input bytes → signature) that the lib's implementation must
-reproduce, and the extracted `pairingPassword` stored **out of git** (e.g. the
-gitignored `.env.local`, not committed).
-
-**Credentials:** the user's MyNice login is `<redacted — the userEmail in session>`;
-password must be entered by the user (`tools/approve_user.py` prompts, or `--password`).
-Do not hardcode or commit either.
+**How it was captured (for repro):** rootable AVD `Pixel_3a_API_33_arm64-v8a`
+(google_apis, `adb root`) + frida-server 17.16.3, hooking
+`NHKParseMessage.formatMessage` and `NHKProtocolImpl.connect`. Cloud REST validated
+with plain `curl` from the host.
 
 ---
 
@@ -99,21 +86,29 @@ users. The `docs/` are the spec.
   `tools/approve_user.py`).
 - Discovery via `zeroconf` (`docs/protocol/04`) — optional; hard-coding device IP is fine.
 
-**The one hard risk:** the `<Sign>` signature is computed over the serialized message
-bytes up to the `<Sign>` tag (`SHA256(SHA256(prefix) ‖ sessionPassword)`, base64
-NO_WRAP). The original app uses SimpleXML's exact output (attribute order, 3-space
-indent, `<?xml?>` header, CRLF). **Do not try to match SimpleXML** — instead emit the
-XML deterministically yourself and hash the literal bytes you send, then validate
-against a **real captured message from chunk 1**. Get one signed `STATUS` verified
-before building the rest.
+**The one hard risk — now DE-RISKED by chunk 1.** The `<Sign>` signature
+(`SHA256(SHA256(prefix) ‖ sessionPassword)`, base64 NO_WRAP over the bytes up to the
+`<Sign>` tag) is fully validated in `docs/capture-findings.md` §5, with a golden vector
+you can unit-test against. Emit the XML deterministically yourself — **do not use a
+generic serializer** — matching the captured layout exactly:
+- **No `<?xml?>` prolog.** Start at `<Request`.
+- Attributes **alphabetical**: `gw id protocolType protocolVersion source target type`.
+- `gw=""` always present; `target` keeps colons; 3-space indent; **CRLF** line endings;
+  `<Sign>` on its own indented line.
+The golden `STATUS` vector (prefix bytes → signature, with the exact sessionPassword) is
+in the findings doc — reproduce it in a test before building anything else.
 
 **Ordering:** crypto → transport → a single signed `STATUS` round-trip validated
 against capture → then `CHANGE` open/close → events → cloud/approve → HA wrapper.
 
-**Needs from chunk 1:** the verified `<Sign>` example and the `pairingPassword`.
-The lib can also self-pair (`PAIR` with the setup code on the physical sticker —
-photos in `~/Documents/Home/Network & Automation/MyNice/`), but that creates a
-`wait` user needing approval, so reusing an approved credential is smoother.
+**Needs from chunk 1 — all available now:** the verified `<Sign>` example and the
+`pairingPassword` are in `docs/capture-findings.md` + `.env.local`. Reuse the already-
+approved credential (`NHK_USERNAME=user_00000`, `NHK_PAIRING_PASSWORD`,
+`NHK_SOURCE=ios_app_XXXXXXX`, `NHK_TARGET_MAC`, relay `:7890`) — no re-pairing needed.
+Self-pair via `PAIR` with `NHK_SETUP_CODE` remains an option but creates a `wait` user
+needing approval, so it's the fallback. Note the CONNECT `<Authentication>` child and
+the `CHANGE`/`<DoorAction>` body were not byte-captured — validate their exact
+serialization against the live device the first time the lib connects/moves the gate.
 
 ---
 
