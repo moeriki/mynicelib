@@ -10,6 +10,19 @@ There are **two independent ways** to flip `wait` → `user`. Both require you t
 as an **admin** user of that module (your own `you@example.com` account, assuming
 it's the module admin — the first paired user is admin).
 
+> **Two separate permission systems** (don't conflate them): the `wait` state is an
+> **NHK accessory** concept (`perm` = `admin/user/wait/disable`), flipped only by the
+> `accessoryuser` endpoint or the local `USER_EDIT` command. The cloud *home*
+> membership system (`userState`, `userRoleHome`, endpoints `home/role` and
+> `user/userstate`) is unrelated and does **not** affect `wait`.
+
+**Which to use now:** for the one-time unblock of `hass_nicegate`, **Path B (cloud) is
+the practical choice** — you already have your admin cloud login. Path A (local) is
+cleaner and cloud-independent but needs the *admin user's module pairing-password*,
+which lives in the phone's app DB (`NhkCredentials`) and isn't trivially at hand.
+Once `hass_nicegate` is approved, its own runtime open/close/status needs neither
+path nor the cloud.
+
 ---
 
 ## Path A (recommended): local NHK `USER_EDIT` over the socket
@@ -66,16 +79,27 @@ The new app moved user management to the cloud. Source:
    Content-Type: application/json
 
    {
-     "accessoryMacAddress": "{IT4WIFI MAC, uppercase no separators}",
+     "accessoryMacAddress": "{IT4WIFI MAC, no colons}",
      "permissions": "user",
      "username": "hass_nicegate"
    }
    ```
-   `permissions` uses the NHK perm strings (`admin`/`user`/`wait`/`disable`).
-   > ⚠️ The exact literal value the app sends here is being confirmed from the app's
-   > call sites (the SDK also defines an uppercase `PermissionLevelEnum`
-   > ADMIN/USER/DISABLE used by the *home/role* endpoint — do not confuse the two).
-   > Try lowercase `"user"` first (matches the on-device `perm`).
+   `permissions` uses the **lowercase NHK perm strings** (`admin`/`user`/`wait`/
+   `disable`/`delete`) — send `"user"` (or `"admin"`).
+
+   > **Confirmed from call-site analysis.** This endpoint is the cloud *proxy* for
+   > the local `USER_EDIT` (§Path A). The MyNice app itself only ever calls
+   > `PUT accessoryuser` with `permissions:"delete"` (to *remove* an installer, in
+   > `TelemanagementRepositoryImpl.removeUserFromAccessory`), and only ever calls
+   > `POST accessoryuser` with `"ADMIN"` (to add an installer). No app UI sends
+   > `"user"`. But since it's the same primitive as `USER_EDIT`, sending `"user"`
+   > should flip a `wait` user to active. Casing: the app lowercases `perm` for the
+   > local `userEdit` path, and `NHKConstants`/the on-device `perm` are lowercase, so
+   > **use lowercase**. The SDK's uppercase `PermissionLevelEnum` (ADMIN/USER/DISABLE)
+   > belongs to the unrelated `home/role` endpoint — don't use it here.
+   > There is **no cloud GET** for accessory users, so you must already know the
+   > `username` (you set it when pairing the HA user). To discover it, use a local
+   > `PAIRINGS` call (Path A step 1).
 
 Helpful companions:
 - `GET api/v1/accessory?accessoryMacAddress={mac}` — confirm the accessory & your role.
@@ -94,9 +118,21 @@ user whose `controllerID` is `CLOUD`; it goes through the same
 
 ---
 
+## Runnable tool
+
+`tools/approve_user.py` implements **Path B (cloud)** end-to-end (login →
+`GET accessory` sanity check → `PUT accessoryuser permissions=user`). Stdlib only:
+
+```
+python3 tools/approve_user.py --email you@example.com --mac <IT4WIFI-MAC> \
+        --username hass_nicegate            # prompts for password; --perm user (default)
+```
+
 ## Recommendation for the lib
 
-Implement Path A (local `PAIRINGS` + `USER_EDIT`) as the primary admin helper —
-it keeps HA fully independent of Nice's cloud. Keep Path B documented as a fallback.
-The normal runtime path (open/close/status for the approved `hass_nicegate` user)
-never needs the cloud at all.
+- **One-time unblock now:** run `tools/approve_user.py` (Path B).
+- **In the lib:** implement Path A (local `PAIRINGS` + `USER_EDIT`) as an admin
+  helper so HA can stay fully independent of Nice's cloud. Keep Path B as fallback.
+- **Runtime (the 99% path):** the approved `hass_nicegate` user just does
+  PAIR→CONNECT→(signed) `CHANGE`/`STATUS` over the local socket — no cloud, no
+  approval. See `../protocol/`.
