@@ -4,6 +4,18 @@ Goal: document how the MyNice Android app drives a Nice gate so we can build a
 Python library (`mynicelib`) for Home Assistant — and, immediately, **unblock a
 paired Home Assistant user that's stuck at permission `wait`**.
 
+## Which APK is which (naming is crossed — read this)
+
+The marketing names and package names don't line up, so pin it down:
+
+| Display name | Package | Version | Stack | Role here |
+|---|---|---|---|---|
+| **MyNice** (current) | `com.niceforyou.welcome` | 1.3.1 | native Kotlin | **authoritative** — tested working, operates the gate; all protocol + cloud analysis below is from this app |
+| MyNice Welcome (old) | `com.nice.nhk` | 2.2.0 (2020) | Cordova | reference only — mined for the removed local `USER_EDIT` approval flow |
+
+Yes, the *new* app's package literally contains `welcome`; ignore that. Version 2.2.0
+being numerically higher than 1.3.1 is also irrelevant — they're separate lineages.
+
 ## TL;DR of what we found
 
 - The app is `com.niceforyou.welcome` (MyNice 1.3.1). The gate is a **Nice IT4WIFI**
